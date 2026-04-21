@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chess Website</title>
+  <style>
+    body { font-family: Arial, sans-serif; background:#111; color:#eee; display:grid; place-items:center; min-height:100vh; margin:0; }
+    .app { display:flex; gap:16px; align-items:flex-start; }
+    .left { display:grid; gap:12px; }
+    .status { text-align:center; background:#222; padding:10px; border-radius:8px; }
+    .board { display:grid; grid-template-columns:repeat(8,72px); border:6px solid #3d2a1a; user-select:none; }
+    .square { width:72px; height:72px; border:0; font-size:42px; cursor:pointer; position:relative; }
+    .light { background:#f0d9b5; } .dark { background:#b58863; }
+    .selected { outline:4px solid #2f6fdb; z-index:1; }
+    .move::after { content:""; width:14px; height:14px; border-radius:50%; background:#2f6fdb; position:absolute; }
+    .capture::after { content:""; width:56px; height:56px; border-radius:50%; border:4px solid #2f6fdb; position:absolute; }
+    .commentary { width:260px; background:#1b1b1b; border:1px solid #333; border-radius:8px; padding:10px; }
+    .commentary h3 { margin:0 0 8px; font-size:16px; }
+    .moves { margin:0; padding-left:18px; max-height:560px; overflow:auto; font-size:14px; line-height:1.4; }
+    .moves li { margin:6px 0; display:flex; align-items:center; gap:8px; }
+    .move-text { flex:1; }
+    .anno-badge {
+      width:24px;
+      height:24px;
+      border-radius:50%;
+      display:inline-flex;
+      align-items:center;
+      justify-content:center;
+      font-size:11px;
+      font-weight:700;
+      border:2px solid #666;
+      color:#fff;
+      background:rgba(255,255,255,0.06);
+    }
+    .anno-empty { border-color:#444; color:#888; }
+    .anno-bad { border-color:#ff2a2a; color:#ff2a2a; }
+    .anno-dubious { border-color:#ff9f1a; color:#ff9f1a; }
+    .anno-good { border-color:#f6c945; color:#f6c945; }
+    .anno-brilliant { border-color:#27d3b3; color:#27d3b3; }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <section class="left">
+      <div id="status" class="status">White to move. Click a piece.</div>
+      <section id="board" class="board"></section>
+    </section>
+    <aside class="commentary">
+      <h3>Move Commentary</h3>
+      <ol id="moveList" class="moves"></ol>
+    </aside>
+  </main>
+
+  <script>
+    const pieces = { wp:"♙",wr:"♖",wn:"♘",wb:"♗",wq:"♕",wk:"♔", bp:"♟",br:"♜",bn:"♞",bb:"♝",bq:"♛",bk:"♚" };
+    const pieceValues = { p:1, n:3, b:3, r:5, q:9, k:0 };
+    const pieceLetters = { p:"", n:"N", b:"B", r:"R", q:"Q", k:"K" };
+    const files = "abcdefgh";
+
+    const boardEl = document.getElementById("board");
+    const statusEl = document.getElementById("status");
+    const moveListEl = document.getElementById("moveList");
+    const restartDelayMs = 5000;
+    let turn = "w", selected = null, legalMoves = [];
+    let isGameOver = false, restartTimer = null;
+    let moveHistory = [];
+    let board = createInitialBoard();
+
+    function createInitialBoard() {
+      return [
+        ["br", "bn", "bb", "bq", "bk", "bb", "bn", "br"],
+        ["bp", "bp", "bp", "bp", "bp", "bp", "bp", "bp"],
+        [null, null, null, null, null, null, null, null],
+        [null, null, null, null, null, null, null, null],
+        [null, null, null, null, null, null, null, null],
+        [null, null, null, null, null, null, null, null],
+        ["wp", "wp", "wp", "wp", "wp", "wp", "wp", "wp"],
+        ["wr", "wn", "wb", "wq", "wk", "wb", "wn", "wr"]
+      ];
+    }
+
+    function resetGame() {
+      board = createInitialBoard();
+      turn = "w";
+      selected = null;
+      legalMoves = [];
+      isGameOver = false;
+      moveHistory = [];
+      moveListEl.innerHTML = "";
+      restartTimer = null;
+      render();
+    }
+
+    function inBounds(r, c) {
+      return r >= 0 && r < 8 && c >= 0 && c < 8;
+    }
+
+    function getPseudoMovesForBoard(grid, r, c) {
+      const piece = grid[r][c];
+      if (!piece) return [];
+      const color = piece[0];
+      const type = piece[1];
+      const enemy = color === "w" ? "b" : "w";
+      const out = [];
+
+      const pushRay = (dr, dc) => {
+        let nr = r + dr;
+        let nc = c + dc;
+        while (inBounds(nr, nc)) {
+          const target = grid[nr][nc];
+          if (!target) {
+            out.push({ r: nr, c: nc, capture: false });
+          } else {
+            if (target[0] === enemy) out.push({ r: nr, c: nc, capture: true });
+            break;
+          }
+          nr += dr;
+          nc += dc;
+        }
+      };
+
+      const pushStep = (nr, nc) => {
+        if (!inBounds(nr, nc)) return;
+        const target = grid[nr][nc];
+        if (!target) out.push({ r: nr, c: nc, capture: false });
+        else if (target[0] === enemy) out.push({ r: nr, c: nc, capture: true });
+      };
+
+      if (type === "p") {
+        const dir = color === "w" ? -1 : 1;
+        const start = color === "w" ? 6 : 1;
+        if (inBounds(r + dir, c) && !grid[r + dir][c]) {
+          out.push({ r: r + dir, c, capture: false });
+          if (r === start && !grid[r + dir * 2][c]) {
+            out.push({ r: r + dir * 2, c, capture: false });
+          }
+        }
+        for (const dc of [-1, 1]) {
+          const nr = r + dir;
+          const nc = c + dc;
+          if (inBounds(nr, nc) && grid[nr][nc] && grid[nr][nc][0] === enemy) {
+            out.push({ r: nr, c: nc, capture: true });
+          }
+        }
+      } else if (type === "n") {
+        const jumps = [
+          [-2, -1], [-2, 1], [-1, -2], [-1, 2],
+          [1, -2], [1, 2], [2, -1], [2, 1]
+        ];
+        for (const [dr, dc] of jumps) pushStep(r + dr, c + dc);
+      } else if (type === "b") {
+        for (const [dr, dc] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) pushRay(dr, dc);
+      } else if (type === "r") {
+        for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) pushRay(dr, dc);
+      } else if (type === "q") {
+        for (const [dr, dc] of [[-1, -1], [-1, 1], [1, -1], [1, 1], [-1, 0], [1, 0], [0, -1], [0, 1]]) pushRay(dr, dc);
+      } else if (type === "k") {
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr === 0 && dc === 0) continue;
+            pushStep(r + dr, c + dc);
+          }
+        }
+      }
+
+      return out;
+    }
+
+    function findKing(grid, color) {
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          if (grid[r][c] === color + "k") return { r, c };
+        }
+      }
+      return null;
+    }
+
+    function isKingInCheck(grid, color) {
+      const king = findKing(grid, color);
+      if (!king) return false;
+      const enemy = color === "w" ? "b" : "w";
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = grid[r][c];
+          if (!p || p[0] !== enemy) continue;
+          const enemyMoves = getPseudoMovesForBoard(grid, r, c);
+          if (enemyMoves.some(m => m.r === king.r && m.c === king.c)) return true;
+        }
+      }
+      return false;
+    }
+
+    function cloneBoard(grid) {
+      return grid.map(row => [...row]);
+    }
+
+    function applyMoveOnBoard(grid, from, to) {
+      const moving = grid[from.r][from.c];
+      grid[to.r][to.c] = moving;
+      grid[from.r][from.c] = null;
+      if (moving[1] === "p" && (to.r === 0 || to.r === 7)) {
+        grid[to.r][to.c] = moving[0] + "q";
+      }
+    }
+
+    function getLegalMoves(r, c) {
+      const piece = board[r][c];
+      if (!piece || piece[0] !== turn) return [];
+      const pseudo = getPseudoMovesForBoard(board, r, c);
+      const legal = [];
+      for (const m of pseudo) {
+        const next = cloneBoard(board);
+        applyMoveOnBoard(next, { r, c }, { r: m.r, c: m.c });
+        if (!isKingInCheck(next, piece[0])) legal.push(m);
+      }
+      return legal;
+    }
+
+    function hasAnyLegalMove(color) {
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = board[r][c];
+          if (!p || p[0] !== color) continue;
+          const pseudo = getPseudoMovesForBoard(board, r, c);
+          for (const m of pseudo) {
+            const next = cloneBoard(board);
+            applyMoveOnBoard(next, { r, c }, { r: m.r, c: m.c });
+            if (!isKingInCheck(next, color)) return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function evaluateBoardForColor(grid, color) {
+      let score = 0;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = grid[r][c];
+          if (!p) continue;
+          const value = pieceValues[p[1]];
+          score += p[0] === color ? value : -value;
+        }
+      }
+      return score;
+    }
+
+    function squareName(r, c) {
+      return `${files[c]}${8 - r}`;
+    }
+
+    function moveNotation(piece, from, to, wasCapture) {
+      const symbol = pieceLetters[piece[1]];
+      return `${symbol}${squareName(from.r, from.c)}${wasCapture ? "x" : "-"}${squareName(to.r, to.c)}`;
+    }
+
+    function classifyMove(delta, wasCapture, givesCheck, isMate) {
+      if (isMate) return "!!";
+      if (delta <= -2) return "??";
+      if (delta <= -1) return "?!";
+      if (delta >= 2 || (givesCheck && wasCapture)) return "!!";
+      if (delta >= 1 || givesCheck || wasCapture) return "!";
+      return "";
+    }
+
+    function addMoveCommentary(entry) {
+      moveHistory.push(entry);
+      const li = document.createElement("li");
+      const label = document.createElement("span");
+      label.className = "move-text";
+      label.textContent = `${entry.moveNo}. ${entry.side}: ${entry.move}`;
+
+      const badge = document.createElement("span");
+      const ann = entry.annotation || "";
+      badge.className = "anno-badge";
+      badge.textContent = ann || "·";
+      if (ann === "??") badge.classList.add("anno-bad");
+      else if (ann === "?!") badge.classList.add("anno-dubious");
+      else if (ann === "!") badge.classList.add("anno-good");
+      else if (ann === "!!") badge.classList.add("anno-brilliant");
+      else badge.classList.add("anno-empty");
+
+      li.appendChild(label);
+      li.appendChild(badge);
+      moveListEl.appendChild(li);
+      moveListEl.scrollTop = moveListEl.scrollHeight;
+    }
+
+    function movePiece(from, to) {
+      const movingPiece = board[from.r][from.c];
+      const wasCapture = !!board[to.r][to.c];
+      const movingColor = movingPiece[0];
+      const evalBefore = evaluateBoardForColor(board, movingColor);
+      applyMoveOnBoard(board, from, to);
+      const evalAfter = evaluateBoardForColor(board, movingColor);
+      const delta = evalAfter - evalBefore;
+      turn = turn === "w" ? "b" : "w";
+      selected = null;
+      legalMoves = [];
+      updateGameState();
+
+      const opponent = turn;
+      const inCheck = isKingInCheck(board, opponent);
+      const mateNow = isGameOver && !hasAnyLegalMove(opponent) && inCheck;
+      const annotation = classifyMove(delta, wasCapture, inCheck, mateNow);
+      const move = moveNotation(movingPiece, from, to, wasCapture);
+      addMoveCommentary({
+        moveNo: Math.ceil((moveHistory.length + 1) / 2),
+        side: movingColor === "w" ? "White" : "Black",
+        move,
+        annotation
+      });
+    }
+
+    function updateGameState() {
+      if (isGameOver) return;
+      const inCheck = isKingInCheck(board, turn);
+      const hasMoves = hasAnyLegalMove(turn);
+
+      if (!hasMoves && inCheck) {
+        const winner = turn === "w" ? "Black" : "White";
+        isGameOver = true;
+        statusEl.textContent = `Checkmate! ${winner} wins. Restarting in 5 seconds...`;
+        restartTimer = setTimeout(resetGame, restartDelayMs);
+      } else if (!hasMoves) {
+        isGameOver = true;
+        statusEl.textContent = "Stalemate. Restarting in 5 seconds...";
+        restartTimer = setTimeout(resetGame, restartDelayMs);
+      } else if (inCheck) {
+        statusEl.textContent = `${turn === "w" ? "White" : "Black"} is in check.`;
+      }
+    }
+
+    function clickSquare(r, c) {
+      if (isGameOver) return;
+      const current = board[r][c];
+
+      if (selected) {
+        const canMove = legalMoves.find(m => m.r === r && m.c === c);
+        if (canMove) {
+          movePiece(selected, { r, c });
+          render();
+          return;
+        }
+      }
+
+      if (!current || current[0] !== turn) {
+        selected = null;
+        legalMoves = [];
+        render();
+        return;
+      }
+
+      selected = { r, c };
+      legalMoves = getLegalMoves(r, c);
+      render();
+    }
+
+    function render() {
+      boardEl.innerHTML = "";
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const cell = document.createElement("button");
+          cell.type = "button";
+          cell.className = `square ${(r + c) % 2 === 0 ? "light" : "dark"}`;
+
+          if (selected && selected.r === r && selected.c === c) {
+            cell.classList.add("selected");
+          }
+
+          const move = legalMoves.find(m => m.r === r && m.c === c);
+          if (move) {
+            cell.classList.add(move.capture ? "capture" : "move");
+          }
+
+          const piece = board[r][c];
+          if (piece) cell.textContent = pieces[piece];
+          cell.addEventListener("click", () => clickSquare(r, c));
+          boardEl.appendChild(cell);
+        }
+      }
+      if (!isGameOver) {
+        const checkLabel = isKingInCheck(board, turn) ? " (check)" : "";
+        statusEl.textContent = `${turn === "w" ? "White" : "Black"} to move${checkLabel}. Click a piece.`;
+      }
+    }
+
+    render();
+  </script>
+</body>
+</html>
